@@ -1,0 +1,161 @@
+[
+  {
+    "customer": "northstar",
+    "question": "When do we notify the customer about a delay?",
+    "expected": {
+      "title": "Late arrival policy",
+      "page": 2
+    }
+  },
+  {
+    "customer": "northstar",
+    "question": "How long can a shipment slip before we reach out?",
+    "expected": {
+      "title": "Late arrival policy",
+      "page": 2
+    }
+  },
+  {
+    "customer": "northstar",
+    "question": "What delay exceeds the customer notification threshold?",
+    "expected": {
+      "title": "Late arrival policy",
+      "page": 2
+    }
+  },
+  {
+    "customer": "northstar",
+    "question": "What do I record in the dispatch log?",
+    "expected": {
+      "title": "Driver update procedure",
+      "page": 1
+    }
+  },
+  {
+    "customer": "northstar",
+    "question": "Who should I contact if the pickup time is unknown?",
+    "expected": {
+      "title": "Driver update procedure",
+      "page": 1
+    }
+  },
+  {
+    "customer": "northstar",
+    "question": "How do I handle a missing pickup timestamp?",
+    "expected": {
+      "title": "Driver update procedure",
+      "page": 1
+    }
+  },
+  {
+    "customer": "northstar",
+    "question": "What is the fuel reimbursement rate?",
+    "expected": null
+  },
+  {
+    "customer": "lakeview",
+    "question": "When do we notify the customer about a delay?",
+    "expected": {
+      "title": "Late arrival policy",
+      "page": 2
+    }
+  },
+  {
+    "customer": "lakeview",
+    "question": "How long can a shipment slip before we reach out?",
+    "expected": {
+      "title": "Late arrival policy",
+      "page": 2
+    }
+  },
+  {
+    "customer": "lakeview",
+    "question": "What delay exceeds the customer notification threshold?",
+    "expected": {
+      "title": "Late arrival policy",
+      "page": 2
+    }
+  },
+  {
+    "customer": "lakeview",
+    "question": "What do I record in the dispatch log?",
+    "expected": {
+      "title": "Driver update procedure",
+      "page": 1
+    }
+  },
+  {
+    "customer": "lakeview",
+    "question": "Who should I contact if the pickup time is unknown?",
+    "expected": {
+      "title": "Driver update procedure",
+      "page": 1
+    }
+  },
+  {
+    "customer": "lakeview",
+    "question": "How do I handle a missing pickup timestamp?",
+    "expected": {
+      "title": "Driver update procedure",
+      "page": 1
+    }
+  },
+  {
+    "customer": "lakeview",
+    "question": "What is the fuel reimbursement rate?",
+    "expected": null
+  },
+  {
+    "customer": "pinecrest",
+    "question": "When do we notify the customer about a delay?",
+    "expected": {
+      "title": "Late arrival policy",
+      "page": 2
+    }
+  },
+  {
+    "customer": "pinecrest",
+    "question": "How long can a shipment slip before we reach out?",
+    "expected": {
+      "title": "Late arrival policy",
+      "page": 2
+    }
+  },
+  {
+    "customer": "pinecrest",
+    "question": "What delay exceeds the customer notification threshold?",
+    "expected": {
+      "title": "Late arrival policy",
+      "page": 2
+    }
+  },
+  {
+    "customer": "pinecrest",
+    "question": "What do I record in the dispatch log?",
+    "expected": {
+      "title": "Driver update procedure",
+      "page": 1
+    }
+  },
+  {
+    "customer": "pinecrest",
+    "question": "Who should I contact if the pickup time is unknown?",
+    "expected": {
+      "title": "Driver update procedure",
+      "page": 1
+    }
+  },
+  {
+    "customer": "pinecrest",
+    "question": "How do I handle a missing pickup timestamp?",
+    "expected": {
+      "title": "Driver update procedure",
+      "page": 1
+    }
+  },
+  {
+    "customer": "pinecrest",
+    "question": "What is the fuel reimbursement rate?",
+    "expected": null
+  }
+]

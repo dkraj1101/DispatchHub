@@ -1,0 +1,19 @@
+name: DispatchHub enterprise smoke test
+on:
+  workflow_dispatch:
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    env:
+      DISPATCHER_EMAIL: dispatcher@example.test
+      KEYCLOAK_ADMIN_PASSWORD: ci-demo-keycloak-password
+      OPENAI_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build -d
+      - run: python3 deploy/smoke.py
+      - if: failure()
+        run: docker compose logs --tail=100
+      - if: always()
+        run: docker compose down
+

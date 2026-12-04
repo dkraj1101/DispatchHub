@@ -1,0 +1,21 @@
+server {
+  listen 80;
+  root /usr/share/nginx/html;
+  client_max_body_size 6m;
+  resolver ${NGINX_DNS_RESOLVER} valid=10s;
+  location /api/operations/ {
+    set $operations_upstream operations:8000;
+    proxy_pass http://$operations_upstream;
+    proxy_set_header Host $host;
+    add_header Cache-Control no-store;
+  }
+  location /api/ {
+    set $documind_upstream documind:8000;
+    proxy_pass http://$documind_upstream;
+    proxy_set_header Host $host;
+  }
+  location / {
+    try_files $uri $uri/ /index.html;
+  }
+}
+

@@ -1,0 +1,5 @@
+window.dispatchHubConfig = {
+  oidcUrl: "${OIDC_PUBLIC_URL}",
+  oidcRealm: "${OIDC_REALM}",
+  oidcClientId: "${OIDC_CLIENT_ID}"
+};

@@ -1,0 +1,975 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "operations",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": {
+          "matchLabels": {
+            "app": "operations"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "operations"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "operations",
+                "image": "dispatchhub-backend:local",
+                "imagePullPolicy": "Never",
+                "ports": [
+                  {
+                    "containerPort": 8000
+                  }
+                ],
+                "env": [
+                  {
+                    "name": "DATABASE_URL",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "DATABASE_URL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "REDIS_URL",
+                    "value": "redis://redis:6379/0"
+                  },
+                  {
+                    "name": "OIDC_ISSUER",
+                    "value": "http://localhost:8081/realms/dispatchhub"
+                  },
+                  {
+                    "name": "OIDC_JWKS_URL",
+                    "value": "http://keycloak:8080/realms/dispatchhub/protocol/openid-connect/certs"
+                  },
+                  {
+                    "name": "OIDC_AUDIENCE",
+                    "value": "dispatchhub-api"
+                  },
+                  {
+                    "name": "DISPATCHER_EMAIL",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "DISPATCHER_EMAIL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "DRIVER_PORTAL_URL",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "DRIVER_PORTAL_URL",
+                        "optional": true
+                      }
+                    }
+                  }
+                ],
+                "readinessProbe": {
+                  "httpGet": {
+                    "path": "/api/operations/health",
+                    "port": 8000
+                  },
+                  "periodSeconds": 5
+                },
+                "resources": {
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "64Mi"
+                  },
+                  "limits": {
+                    "memory": "768Mi"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "operations",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "selector": {
+          "app": "operations"
+        },
+        "ports": [
+          {
+            "port": 8000,
+            "targetPort": 8000
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "documind",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "replicas": 1,
+        "strategy": {
+          "type": "Recreate"
+        },
+        "selector": {
+          "matchLabels": {
+            "app": "documind"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "documind"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "documind",
+                "image": "dispatchhub-backend:local",
+                "imagePullPolicy": "Never",
+                "command": [
+                  "uvicorn",
+                  "server:app",
+                  "--host",
+                  "0.0.0.0",
+                  "--port",
+                  "8000"
+                ],
+                "ports": [
+                  {
+                    "containerPort": 8000
+                  }
+                ],
+                "env": [
+                  {
+                    "name": "DATABASE_URL",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "DATABASE_URL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "OIDC_ISSUER",
+                    "value": "http://localhost:8081/realms/dispatchhub"
+                  },
+                  {
+                    "name": "OIDC_JWKS_URL",
+                    "value": "http://keycloak:8080/realms/dispatchhub/protocol/openid-connect/certs"
+                  },
+                  {
+                    "name": "OIDC_AUDIENCE",
+                    "value": "dispatchhub-api"
+                  },
+                  {
+                    "name": "DISPATCHER_EMAIL",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "DISPATCHER_EMAIL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "LEGACY_DOCUMIND_DB",
+                    "value": "/legacy/documind.sqlite3"
+                  },
+                  {
+                    "name": "OPENAI_API_KEY",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "OPENAI_API_KEY",
+                        "optional": true
+                      }
+                    }
+                  }
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "64Mi"
+                  },
+                  "limits": {
+                    "memory": "768Mi"
+                  }
+                },
+                "volumeMounts": [
+                  {
+                    "name": "data",
+                    "mountPath": "/legacy",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "volumes": [
+              {
+                "name": "data",
+                "persistentVolumeClaim": {
+                  "claimName": "documind-data"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "documind",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "selector": {
+          "app": "documind"
+        },
+        "ports": [
+          {
+            "port": 8000,
+            "targetPort": 8000
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "name": "documind-data",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "accessModes": [
+          "ReadWriteOnce"
+        ],
+        "resources": {
+          "requests": {
+            "storage": "1Gi"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "worker",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": {
+          "matchLabels": {
+            "app": "worker"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "worker"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "worker",
+                "image": "dispatchhub-backend:local",
+                "imagePullPolicy": "Never",
+                "command": [
+                  "python",
+                  "worker.py"
+                ],
+                "env": [
+                  {
+                    "name": "DATABASE_URL",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "DATABASE_URL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "KAFKA_BOOTSTRAP_SERVERS",
+                    "value": "kafka:9092"
+                  },
+                  {
+                    "name": "OPENAI_API_KEY",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "OPENAI_API_KEY",
+                        "optional": true
+                      }
+                    }
+                  },
+                  {
+                    "name": "TWILIO_ACCOUNT_SID",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "TWILIO_ACCOUNT_SID",
+                        "optional": true
+                      }
+                    }
+                  },
+                  {
+                    "name": "TWILIO_AUTH_TOKEN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "TWILIO_AUTH_TOKEN",
+                        "optional": true
+                      }
+                    }
+                  },
+                  {
+                    "name": "TWILIO_FROM_NUMBER",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "TWILIO_FROM_NUMBER",
+                        "optional": true
+                      }
+                    }
+                  }
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "64Mi"
+                  },
+                  "limits": {
+                    "memory": "768Mi"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": {
+          "matchLabels": {
+            "app": "web"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "web"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "web",
+                "image": "dispatchhub-web:local",
+                "imagePullPolicy": "Never",
+                "ports": [
+                  {
+                    "containerPort": 80
+                  }
+                ],
+                "env": [
+                  {
+                    "name": "OIDC_PUBLIC_URL",
+                    "value": "http://localhost:8081"
+                  },
+                  {
+                    "name": "OIDC_REALM",
+                    "value": "dispatchhub"
+                  },
+                  {
+                    "name": "OIDC_CLIENT_ID",
+                    "value": "dispatchhub-web"
+                  }
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "64Mi"
+                  },
+                  "limits": {
+                    "memory": "768Mi"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "web",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "selector": {
+          "app": "web"
+        },
+        "ports": [
+          {
+            "port": 80,
+            "targetPort": 80
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "postgres",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "replicas": 1,
+        "strategy": {
+          "type": "Recreate"
+        },
+        "selector": {
+          "matchLabels": {
+            "app": "postgres"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "postgres"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "postgres",
+                "image": "pgvector/pgvector:pg16",
+                "imagePullPolicy": "IfNotPresent",
+                "ports": [
+                  {
+                    "containerPort": 5432
+                  }
+                ],
+                "env": [
+                  {
+                    "name": "POSTGRES_DB",
+                    "value": "dispatch"
+                  },
+                  {
+                    "name": "POSTGRES_USER",
+                    "value": "dispatch"
+                  },
+                  {
+                    "name": "POSTGRES_PASSWORD",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "POSTGRES_PASSWORD",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "PGDATA",
+                    "value": "/var/lib/postgresql/data/pgdata"
+                  }
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "64Mi"
+                  },
+                  "limits": {
+                    "memory": "768Mi"
+                  }
+                },
+                "volumeMounts": [
+                  {
+                    "name": "data",
+                    "mountPath": "/var/lib/postgresql/data"
+                  }
+                ]
+              }
+            ],
+            "volumes": [
+              {
+                "name": "data",
+                "persistentVolumeClaim": {
+                  "claimName": "postgres-data"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "postgres",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "selector": {
+          "app": "postgres"
+        },
+        "ports": [
+          {
+            "port": 5432,
+            "targetPort": 5432
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "name": "postgres-data",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "accessModes": [
+          "ReadWriteOnce"
+        ],
+        "resources": {
+          "requests": {
+            "storage": "1Gi"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "redis",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": {
+          "matchLabels": {
+            "app": "redis"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "redis"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "redis",
+                "image": "redis:7-alpine",
+                "imagePullPolicy": "IfNotPresent",
+                "ports": [
+                  {
+                    "containerPort": 6379
+                  }
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "64Mi"
+                  },
+                  "limits": {
+                    "memory": "768Mi"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "redis",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "selector": {
+          "app": "redis"
+        },
+        "ports": [
+          {
+            "port": 6379,
+            "targetPort": 6379
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "kafka",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "replicas": 1,
+        "strategy": {
+          "type": "Recreate"
+        },
+        "selector": {
+          "matchLabels": {
+            "app": "kafka"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "kafka"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "kafka",
+                "image": "apache/kafka:4.1.1",
+                "imagePullPolicy": "IfNotPresent",
+                "ports": [
+                  {
+                    "containerPort": 9092
+                  }
+                ],
+                "env": [
+                  {
+                    "name": "KAFKA_NODE_ID",
+                    "value": "1"
+                  },
+                  {
+                    "name": "KAFKA_PROCESS_ROLES",
+                    "value": "broker,controller"
+                  },
+                  {
+                    "name": "KAFKA_LISTENERS",
+                    "value": "PLAINTEXT://:9092,CONTROLLER://:9093"
+                  },
+                  {
+                    "name": "KAFKA_ADVERTISED_LISTENERS",
+                    "value": "PLAINTEXT://kafka:9092"
+                  },
+                  {
+                    "name": "KAFKA_CONTROLLER_LISTENER_NAMES",
+                    "value": "CONTROLLER"
+                  },
+                  {
+                    "name": "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP",
+                    "value": "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT"
+                  },
+                  {
+                    "name": "KAFKA_CONTROLLER_QUORUM_VOTERS",
+                    "value": "1@kafka:9093"
+                  },
+                  {
+                    "name": "KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR",
+                    "value": "1"
+                  },
+                  {
+                    "name": "KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR",
+                    "value": "1"
+                  },
+                  {
+                    "name": "KAFKA_TRANSACTION_STATE_LOG_MIN_ISR",
+                    "value": "1"
+                  },
+                  {
+                    "name": "KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS",
+                    "value": "0"
+                  },
+                  {
+                    "name": "KAFKA_LOG_DIRS",
+                    "value": "/tmp/kraft-combined-logs"
+                  }
+                ],
+                "resources": {
+                  "requests": {
+                    "cpu": "200m",
+                    "memory": "512Mi"
+                  },
+                  "limits": {
+                    "memory": "1536Mi"
+                  }
+                },
+                "volumeMounts": [
+                  {
+                    "name": "data",
+                    "mountPath": "/tmp/kraft-combined-logs"
+                  }
+                ]
+              }
+            ],
+            "volumes": [
+              {
+                "name": "data",
+                "persistentVolumeClaim": {
+                  "claimName": "kafka-data"
+                }
+              }
+            ],
+            "initContainers": [
+              {
+                "name": "volume-permissions",
+                "image": "alpine:3",
+                "command": [
+                  "chown",
+                  "-R",
+                  "1000:1000",
+                  "/tmp/kraft-combined-logs"
+                ],
+                "securityContext": {
+                  "runAsUser": 0,
+                  "runAsGroup": 0,
+                  "allowPrivilegeEscalation": false
+                },
+                "volumeMounts": [
+                  {
+                    "name": "data",
+                    "mountPath": "/tmp/kraft-combined-logs"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "kafka",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "selector": {
+          "app": "kafka"
+        },
+        "ports": [
+          {
+            "port": 9092,
+            "targetPort": 9092
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "name": "kafka-data",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "accessModes": [
+          "ReadWriteOnce"
+        ],
+        "resources": {
+          "requests": {
+            "storage": "2Gi"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "keycloak",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "replicas": 1,
+        "strategy": {
+          "type": "Recreate"
+        },
+        "selector": {
+          "matchLabels": {
+            "app": "keycloak"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "keycloak"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "keycloak",
+                "image": "quay.io/keycloak/keycloak:26.3",
+                "imagePullPolicy": "IfNotPresent",
+                "command": [
+                  "start-dev",
+                  "--import-realm"
+                ],
+                "ports": [
+                  {
+                    "containerPort": 8080
+                  }
+                ],
+                "env": [
+                  {
+                    "name": "KC_BOOTSTRAP_ADMIN_USERNAME",
+                    "value": "admin"
+                  },
+                  {
+                    "name": "KC_BOOTSTRAP_ADMIN_PASSWORD",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "KEYCLOAK_ADMIN_PASSWORD",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "KC_HOSTNAME",
+                    "value": "http://localhost:8081"
+                  },
+                  {
+                    "name": "KC_HTTP_ENABLED",
+                    "value": "true"
+                  },
+                  {
+                    "name": "KC_HEALTH_ENABLED",
+                    "value": "true"
+                  }
+                ],
+                "readinessProbe": {
+                  "httpGet": {
+                    "path": "/health/ready",
+                    "port": 9000
+                  },
+                  "periodSeconds": 10
+                },
+                "resources": {
+                  "requests": {
+                    "cpu": "200m",
+                    "memory": "512Mi"
+                  },
+                  "limits": {
+                    "memory": "1Gi"
+                  }
+                },
+                "volumeMounts": [
+                  {
+                    "name": "keycloak-data",
+                    "mountPath": "/opt/keycloak/data"
+                  },
+                  {
+                    "name": "realm",
+                    "mountPath": "/opt/keycloak/data/import",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "volumes": [
+              {
+                "name": "keycloak-data",
+                "persistentVolumeClaim": {
+                  "claimName": "keycloak-data"
+                }
+              },
+              {
+                "name": "realm",
+                "configMap": {
+                  "name": "keycloak-realm"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "keycloak",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "selector": {
+          "app": "keycloak"
+        },
+        "ports": [
+          {
+            "port": 8080,
+            "targetPort": 8080
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "name": "keycloak-data",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "accessModes": [
+          "ReadWriteOnce"
+        ],
+        "resources": {
+          "requests": {
+            "storage": "1Gi"
+          }
+        }
+      }
+    }
+  ]
+}

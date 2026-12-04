@@ -1,0 +1,120 @@
+services:
+  web:
+    build: .
+    ports: ["127.0.0.1:8080:80"]
+    environment:
+      OIDC_PUBLIC_URL: ${OIDC_PUBLIC_URL:-http://localhost:8081}
+      OIDC_REALM: ${OIDC_REALM:-dispatchhub}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-dispatchhub-web}
+    depends_on: [operations, documind]
+  operations:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql://dispatch:dispatch@postgres:5432/dispatch
+      REDIS_URL: redis://redis:6379/0
+      DRIVER_PORTAL_URL: ${DRIVER_PORTAL_URL:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-http://localhost:8081/realms/dispatchhub}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://keycloak:8080/realms/dispatchhub/protocol/openid-connect/certs}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-dispatchhub-api}
+      DISPATCHER_EMAIL: ${DISPATCHER_EMAIL:?Set DISPATCHER_EMAIL in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+  documind:
+    build: ./backend
+    command: ["uvicorn","server:app","--host","0.0.0.0","--port","8000"]
+    environment:
+      DATABASE_URL: postgresql://dispatch:dispatch@postgres:5432/dispatch
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
+      OIDC_ISSUER: ${OIDC_ISSUER:-http://localhost:8081/realms/dispatchhub}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://keycloak:8080/realms/dispatchhub/protocol/openid-connect/certs}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-dispatchhub-api}
+      DISPATCHER_EMAIL: ${DISPATCHER_EMAIL:?Set DISPATCHER_EMAIL in .env}
+      LEGACY_DOCUMIND_DB: /legacy/documind.sqlite3
+    volumes: ["documind-data:/legacy:ro"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+  worker:
+    build: ./backend
+    command: ["python","worker.py"]
+    environment:
+      DATABASE_URL: postgresql://dispatch:dispatch@postgres:5432/dispatch
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.3
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in .env}
+      KC_HOSTNAME: ${OIDC_PUBLIC_URL:-http://localhost:8081}
+      KC_HTTP_ENABLED: "true"
+    ports: ["127.0.0.1:8081:8080"]
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+      - keycloak-data:/opt/keycloak/data
+    restart: unless-stopped
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: dispatch
+      POSTGRES_USER: dispatch
+      POSTGRES_PASSWORD: dispatch
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U dispatch -d dispatch"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  redis:
+    image: redis:7-alpine
+  kafka-volume-init:
+    image: alpine:3
+    user: "0:0"
+    command: ["chown", "-R", "1000:1000", "/tmp/kraft-combined-logs"]
+    volumes: ["kafka-data:/tmp/kraft-combined-logs"]
+  kafka:
+    depends_on:
+      kafka-volume-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    image: apache/kafka:4.1.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+    volumes: ["kafka-data:/tmp/kraft-combined-logs"]
+volumes:
+  documind-data:
+  postgres-data:
+  kafka-data:
+  keycloak-data:
+

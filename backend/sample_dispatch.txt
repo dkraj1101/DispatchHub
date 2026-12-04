@@ -1,0 +1,6 @@
+Dispatch training example
+
+Before marking a pickup complete, record the driver's name, the load ID,
+and the pickup time in the dispatch log. If the pickup time is unknown,
+contact the driver and leave the pickup status pending.
+

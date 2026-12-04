@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.venv/
+.env
+.env.*
+__pycache__/
+
+backend/*.sqlite3*
+deploy/k8s.local.env
