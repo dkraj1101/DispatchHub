@@ -3,7 +3,14 @@ server {
   root /usr/share/nginx/html;
   client_max_body_size 6m;
   resolver ${NGINX_DNS_RESOLVER} valid=10s;
+  location ^~ /api/operations/internal/ { return 404; }
   location /api/operations/ {
+    set $operations_upstream operations:8000;
+    proxy_pass http://$operations_upstream;
+    proxy_set_header Host $host;
+    add_header Cache-Control no-store;
+  }
+  location /api/auth/ {
     set $operations_upstream operations:8000;
     proxy_pass http://$operations_upstream;
     proxy_set_header Host $host;

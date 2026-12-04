@@ -6,7 +6,7 @@ export type RequestOptions = {
   headers?: Record<string, string>;
 };
 
-async function requestJson<T>(url: string, options: RequestOptions = {}): Promise<T> {
+export async function requestJson<T>(url: string, options: RequestOptions = {}): Promise<T> {
   const headers = { ...options.headers };
   let body: BodyInit | undefined;
 

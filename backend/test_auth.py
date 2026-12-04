@@ -4,6 +4,8 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 import auth
+import auth_client
+import service_auth
 
 
 class AuthTest(unittest.TestCase):
@@ -35,6 +37,46 @@ class AuthTest(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True):
             with self.assertRaises(HTTPException) as failure:
                 auth._verified_claims("token")
+        self.assertEqual(failure.exception.status_code, 503)
+
+    def test_documind_dispatcher_guard_uses_operations_profile(self):
+        profile = {
+            "id": 4,
+            "email": "dispatcher@example.test",
+            "role": "dispatcher",
+            "driver_id": None,
+            "name": "Dispatcher",
+            "phone": "",
+            "age": None,
+        }
+        with patch.object(auth_client, "user_profile", return_value=profile) as resolve:
+            user = auth_client.require_dispatcher("Bearer verified-token")
+
+        self.assertEqual(user.role, "dispatcher")
+        self.assertEqual(user.id, 4)
+        resolve.assert_called_once_with(
+            "http://operations:8000", "Bearer verified-token"
+        )
+
+    def test_documind_dispatcher_guard_rejects_driver_profile(self):
+        with patch.object(auth_client, "user_profile", return_value={"role": "driver"}):
+            with self.assertRaises(HTTPException) as failure:
+                auth_client.require_dispatcher("Bearer verified-token")
+
+        self.assertEqual(failure.exception.status_code, 403)
+
+    def test_internal_service_token_is_required_and_compared(self):
+        with patch.dict("os.environ", {"SERVICE_TOKEN": "test-internal-token"}):
+            with self.assertRaises(HTTPException) as failure:
+                service_auth.require_internal_service("wrong-token")
+            self.assertEqual(failure.exception.status_code, 401)
+            self.assertIsNone(
+                service_auth.require_internal_service("test-internal-token")
+            )
+
+        with patch.dict("os.environ", {}, clear=True):
+            with self.assertRaises(HTTPException) as failure:
+                service_auth.require_internal_service("")
         self.assertEqual(failure.exception.status_code, 503)
 
 

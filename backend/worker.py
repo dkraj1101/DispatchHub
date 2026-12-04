@@ -1,4 +1,4 @@
-"""Publish the transactional outbox and consume support requests from Kafka."""
+"""Relay Operations outbox events and process them without accessing other databases."""
 import json
 import logging
 import os
@@ -8,105 +8,146 @@ from uuid import UUID
 from confluent_kafka import Consumer, Producer
 from openai import APIError
 
-from documind import generate_answer, NO_ANSWER, terms
-from openai import OpenAI
-from operations import connect, initialize
-from sms import process_sms
-from psycopg.types.json import Jsonb
+from database import connect, initialize
+from documind import NO_ANSWER, generate_answer
+from service_client import ServiceClientError, request_json
+from sms import configuration, submit
 
 TOPIC = os.getenv("DISPATCH_TOPIC", "dispatch.events.v1")
 LOG = logging.getLogger("dispatch-worker")
+OPERATIONS_URL = os.getenv("OPERATIONS_API_URL", "http://operations:8000")
+DOCUMIND_URL = os.getenv("DOCUMIND_API_URL", "http://documind:8000")
 
 
-def vector_literal(values):
-    return "[" + ",".join(str(float(value)) for value in values) + "]"
-
-
-def retrieve(db, question, use_ai):
-    keywords = db.execute("""
-        SELECT id,document,page,passage,version,
-               ts_rank(search_tokens, plainto_tsquery('english',%s)) AS rank
-        FROM driver_policy_chunks WHERE search_tokens @@ plainto_tsquery('english',%s)
-        ORDER BY rank DESC,id LIMIT 4
-    """, (question, question)).fetchall()
-    if not keywords:
-        words = terms(question)
-        rows = db.execute("SELECT id,document,page,passage,version FROM driver_policy_chunks ORDER BY id").fetchall()
-        keywords = sorted((row for row in rows if words & terms(row["passage"])),
-                          key=lambda row: -len(words & terms(row["passage"])))[:4]
-    if not use_ai:
-        return keywords[:3]
-    model = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
-    missing = db.execute("SELECT id,passage FROM driver_policy_chunks WHERE embedding_model IS DISTINCT FROM %s ORDER BY id LIMIT 64", (model,)).fetchall()
-    response = OpenAI(timeout=15, max_retries=0).embeddings.create(
-        model=model, dimensions=1536, input=[question] + [row["passage"] for row in missing],
-    )
-    vectors = [item.embedding for item in sorted(response.data, key=lambda value: value.index)]
-    for row, vector in zip(missing, vectors[1:], strict=True):
-        db.execute("UPDATE driver_policy_chunks SET embedding=%s::vector, embedding_model=%s WHERE id=%s",
-                   (vector_literal(vector), model, row["id"]))
-    semantic = db.execute("""
-        SELECT id,document,page,passage,version FROM driver_policy_chunks
-        WHERE embedding_model=%s AND embedding IS NOT NULL ORDER BY embedding <=> %s::vector LIMIT 4
-    """, (model, vector_literal(vectors[0]))).fetchall()
-    scores, records = {}, {}
-    for listing in (keywords, semantic):
-        for rank, row in enumerate(listing, 1):
-            identifier = row["id"]
-            records[identifier] = row
-            scores[identifier] = scores.get(identifier, 0) + 1 / (60 + rank)
-    return [records[identifier] for identifier in sorted(scores, key=scores.get, reverse=True)[:3]]
+def processed(event_id):
+    with connect() as db:
+        return db.execute(
+            "SELECT 1 FROM worker_processed_events WHERE event_id=%s", (event_id,)
+        ).fetchone() is not None
 
 
 def process(event):
-    if event["kind"] != "driver.support_requested":
-        return
     message_id = UUID(event["id"])
+    if processed(message_id):
+        return
+
+    if event["kind"] == "driver.support_requested":
+        message = request_json(
+            OPERATIONS_URL,
+            f"/api/operations/internal/support/{message_id}",
+            method="GET",
+        )
+        if message and message["status"] == "queued":
+            process_support(message_id, message["question"])
+
     with connect() as db:
-        message = db.execute("SELECT question,status FROM support_messages WHERE id=%s", (message_id,)).fetchone()
-        if not message or message["status"] != "queued":
-            return
-        question = message["question"]
-        use_ai = bool(os.getenv("OPENAI_API_KEY", "").strip())
-        mode, status = "policy", "answered"
-        answer, sources = "", []
-        try:
-            sources = retrieve(db, question, use_ai)
-            if sources and use_ai:
-                answer, cited = generate_answer(question, [(source["id"], source["passage"]) for source in sources])
-                cited_ids = {identifier for identifier, _ in cited}
-                sources = [source for source in sources if source["id"] in cited_ids]
-                mode = "ai"
-            elif sources:
-                answer = "Here are the relevant procedures from the field guide."
-        except (APIError, ValueError) as error:
-            LOG.warning("Support model unavailable event=%s error=%s", message_id, type(error).__name__)
-        if not sources or not answer or answer == NO_ANSWER:
-            mode, status = "escalation", "escalated"
-            answer, sources = "A dispatcher needs to review this question. It is in the support inbox.", []
-        citations = [{key: row[key] for key in ("document", "page", "version", "passage")} for row in sources]
-        db.execute("""UPDATE support_messages SET status=%s,answer=%s,sources=%s,mode=%s
-                      WHERE id=%s AND status='queued'""", (status, answer, Jsonb(citations), mode, message_id))
-        LOG.info("Support event=%s status=%s", message_id, status)
+        db.execute("""INSERT INTO worker_processed_events(event_id,kind,topic)
+                      VALUES (%s,%s,%s) ON CONFLICT(event_id) DO NOTHING""",
+                   (message_id,event["kind"],TOPIC))
 
 
-def publish(producer):
-    with connect() as db:
-        row = db.execute("""SELECT id,route_id,kind FROM dispatch_outbox WHERE published_at IS NULL
-                            ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
-        if not row:
-            return
+def process_support(message_id, question):
+    sources = []
+    answer = ""
+    mode, status = "policy", "answered"
+    use_ai = bool(os.getenv("OPENAI_API_KEY", "").strip())
+    try:
+        sources = request_json(
+            DOCUMIND_URL,
+            "/internal/driver-policies/search",
+            {"question": question, "use_ai": use_ai},
+        )
+        if sources and use_ai:
+            answer, cited = generate_answer(
+                question, [(source["id"], source["passage"]) for source in sources]
+            )
+            cited_ids = {identifier for identifier, _ in cited}
+            sources = [source for source in sources if source["id"] in cited_ids]
+            mode = "ai"
+        elif sources:
+            answer = "Here are the relevant procedures from the field guide."
+    except ServiceClientError as error:
+        if error.status != 502:
+            raise
+        LOG.warning("Policy search failed event=%s status=%s", message_id, error.status)
+    except (APIError, ValueError) as error:
+        LOG.warning("Support model unavailable event=%s error=%s", message_id, type(error).__name__)
+
+    if not sources or not answer or answer == NO_ANSWER:
+        mode, status = "escalation", "escalated"
+        answer = "A dispatcher needs to review this question. It is in the support inbox."
+        sources = []
+    citations = [
+        {key: source[key] for key in ("document", "page", "version", "passage")}
+        for source in sources
+    ]
+    request_json(
+        OPERATIONS_URL,
+        f"/api/operations/internal/support/{message_id}/result",
+        {"status": status, "answer": answer, "sources": citations, "mode": mode},
+    )
+    LOG.info("Support event=%s status=%s", message_id, status)
+
+
+def process_sms():
+    if configuration() is None:
+        return
+    item = request_json(
+        OPERATIONS_URL, "/api/operations/internal/sms/claim"
+    )
+    if not item:
+        return
+    state, provider_id, error = submit(
+        configuration(), item["recipient"], item["body"]
+    )
+    request_json(
+        OPERATIONS_URL,
+        f"/api/operations/internal/sms/{item['id']}/result",
+        {"status": state, "provider_id": provider_id, "error_code": error},
+    )
+
+
+def publish_one(producer):
+    event = request_json(
+        OPERATIONS_URL, "/api/operations/internal/outbox/claim"
+    )
+    if not event:
+        return
+    try:
         errors = []
-        producer.produce(TOPIC, key=str(row["route_id"]), value=json.dumps(row, default=str),
-                         on_delivery=lambda error, _: errors.append(error) if error else None)
+        producer.produce(
+            TOPIC,
+            key=str(event["route_id"]),
+            value=json.dumps({
+                "id": str(event["id"]),
+                "route_id": event["route_id"],
+                "kind": event["kind"],
+            }),
+            on_delivery=lambda error, _: errors.append(error) if error else None,
+        )
         if producer.flush(8) or errors:
             raise RuntimeError("Kafka publish did not complete.")
-        db.execute("UPDATE dispatch_outbox SET published_at=now() WHERE id=%s", (row["id"],))
+        request_json(
+            OPERATIONS_URL,
+            f"/api/operations/internal/outbox/{event['id']}/published",
+            {"lease_token": event["lease_token"]},
+        )
+    except Exception:
+        try:
+            request_json(
+                OPERATIONS_URL,
+                f"/api/operations/internal/outbox/{event['id']}/release",
+                {"lease_token": event["lease_token"]},
+            )
+        except Exception as release_error:
+            LOG.warning("Outbox lease will expire event=%s error=%s",
+                        event["id"], type(release_error).__name__)
+        raise
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    initialize()
+    initialize("worker_schema.sql")
     brokers = os.environ["KAFKA_BOOTSTRAP_SERVERS"]
     producer = Producer({"bootstrap.servers": brokers, "enable.idempotence": True, "message.timeout.ms": 7000})
     consumer = Consumer({"bootstrap.servers": brokers, "group.id": "dispatch-support-v1", "auto.offset.reset": "earliest", "enable.auto.commit": False})
@@ -114,11 +155,11 @@ def main():
     try:
         while True:
             try:
-                process_sms(connect)
+                process_sms()
             except Exception as error:
                 LOG.warning("SMS queue processing failed: %s", type(error).__name__)
             try:
-                publish(producer)
+                publish_one(producer)
             except Exception as error:
                 LOG.warning("Outbox will retry: %s", type(error).__name__)
                 time.sleep(1)

@@ -3,7 +3,9 @@ dist/
 .venv/
 .env
 .env.*
+!.env.example
 __pycache__/
 
 backend/*.sqlite3*
 deploy/k8s.local.env
+keycloak/local-import/

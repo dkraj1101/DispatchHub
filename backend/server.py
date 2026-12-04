@@ -10,11 +10,11 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from openai import APIError, RateLimitError
 from pypdf.errors import PyPdfError
 
-from auth import router as auth_router, require_dispatcher
+from auth_client import require_dispatcher
 from database import initialize
 from documind import NO_ANSWER, generate_answer, read_pages, search
 from migrate_documind import migrate
-from copilot import initialize_demo_data, router as copilot_router
+from copilot import initialize_demo_data, internal_router as copilot_internal_router, router as copilot_router
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT.parent / ".env")
@@ -22,7 +22,7 @@ load_dotenv(ROOT.parent / ".env")
 
 @asynccontextmanager
 async def lifespan(_app):
-    initialize()
+    initialize("documind_schema.sql")
     legacy_database = os.getenv("LEGACY_DOCUMIND_DB", "")
     if legacy_database:
         migrate(legacy_database)
@@ -85,5 +85,9 @@ def chat(
         "sources": [{"page": page if is_pdf else None, "excerpt": excerpt} for page, excerpt in passages],
     }
 
-app.include_router(auth_router)
 app.include_router(copilot_router)
+app.include_router(copilot_internal_router)
+
+from dispatcher_ai import router as dispatcher_ai_router
+
+app.include_router(dispatcher_ai_router)

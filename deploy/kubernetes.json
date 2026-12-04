@@ -39,7 +39,17 @@
                     "valueFrom": {
                       "secretKeyRef": {
                         "name": "dispatchhub-secrets",
-                        "key": "DATABASE_URL",
+                        "key": "OPERATIONS_DATABASE_URL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "SERVICE_TOKEN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "SERVICE_TOKEN",
                         "optional": false
                       }
                     }
@@ -170,7 +180,21 @@
                     "valueFrom": {
                       "secretKeyRef": {
                         "name": "dispatchhub-secrets",
-                        "key": "DATABASE_URL",
+                        "key": "DOCUMIND_DATABASE_URL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "OPERATIONS_API_URL",
+                    "value": "http://operations:8000"
+                  },
+                  {
+                    "name": "SERVICE_TOKEN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "SERVICE_TOKEN",
                         "optional": false
                       }
                     }
@@ -315,7 +339,25 @@
                     "valueFrom": {
                       "secretKeyRef": {
                         "name": "dispatchhub-secrets",
-                        "key": "DATABASE_URL",
+                        "key": "WORKER_DATABASE_URL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "OPERATIONS_API_URL",
+                    "value": "http://operations:8000"
+                  },
+                  {
+                    "name": "DOCUMIND_API_URL",
+                    "value": "http://documind:8000"
+                  },
+                  {
+                    "name": "SERVICE_TOKEN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "SERVICE_TOKEN",
                         "optional": false
                       }
                     }
@@ -579,6 +621,138 @@
         "resources": {
           "requests": {
             "storage": "1Gi"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "batch/v1",
+      "kind": "Job",
+      "metadata": {
+        "name": "database-bootstrap",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "backoffLimit": 6,
+        "template": {
+          "spec": {
+            "restartPolicy": "OnFailure",
+            "containers": [
+              {
+                "name": "bootstrap",
+                "image": "dispatchhub-backend:local",
+                "imagePullPolicy": "Never",
+                "command": ["python", "bootstrap_databases.py"],
+                "env": [
+                  {
+                    "name": "DATABASE_ADMIN_URL",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "DATABASE_ADMIN_URL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "OPERATIONS_DB_PASSWORD",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "OPERATIONS_DB_PASSWORD",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "DOCUMIND_DB_PASSWORD",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "DOCUMIND_DB_PASSWORD",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "WORKER_DB_PASSWORD",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "WORKER_DB_PASSWORD",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "KEYCLOAK_DB_PASSWORD",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "KEYCLOAK_DB_PASSWORD",
+                        "optional": false
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "batch/v1",
+      "kind": "Job",
+      "metadata": {
+        "name": "database-migrate",
+        "namespace": "dispatchhub"
+      },
+      "spec": {
+        "backoffLimit": 6,
+        "template": {
+          "spec": {
+            "restartPolicy": "OnFailure",
+            "containers": [
+              {
+                "name": "migrate",
+                "image": "dispatchhub-backend:local",
+                "imagePullPolicy": "Never",
+                "command": ["python", "migrate_service_databases.py"],
+                "env": [
+                  {
+                    "name": "LEGACY_DATABASE_URL",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "LEGACY_DATABASE_URL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "OPERATIONS_DATABASE_URL",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "OPERATIONS_DATABASE_URL",
+                        "optional": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "DOCUMIND_DATABASE_URL",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "DOCUMIND_DATABASE_URL",
+                        "optional": false
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
           }
         }
       }
@@ -850,7 +1024,7 @@
                 "name": "keycloak",
                 "image": "quay.io/keycloak/keycloak:26.3",
                 "imagePullPolicy": "IfNotPresent",
-                "command": [
+                "args": [
                   "start-dev",
                   "--import-realm"
                 ],
@@ -860,6 +1034,28 @@
                   }
                 ],
                 "env": [
+                  {
+                    "name": "KC_DB",
+                    "value": "postgres"
+                  },
+                  {
+                    "name": "KC_DB_URL",
+                    "value": "jdbc:postgresql://postgres:5432/dispatch_keycloak"
+                  },
+                  {
+                    "name": "KC_DB_USERNAME",
+                    "value": "dispatch_keycloak_app"
+                  },
+                  {
+                    "name": "KC_DB_PASSWORD",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "dispatchhub-secrets",
+                        "key": "KEYCLOAK_DB_PASSWORD",
+                        "optional": false
+                      }
+                    }
+                  },
                   {
                     "name": "KC_BOOTSTRAP_ADMIN_USERNAME",
                     "value": "admin"

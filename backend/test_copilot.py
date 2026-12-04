@@ -105,7 +105,7 @@ class DocuMindPostgresTest(unittest.TestCase):
             "OPENAI_API_KEY": "",
         })
         self.database_env.start()
-        initialize()
+        initialize("documind_schema.sql")
         initialize_demo_data()
 
     def tearDown(self):

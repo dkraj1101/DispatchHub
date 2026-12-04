@@ -1,3 +1,4 @@
+import { DispatcherAI } from './dispatcher-ai';
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom';
@@ -230,6 +231,7 @@ function DispatcherRoutes() {
     <Route path="/dispatch" element={<DispatchDesk/>}/>
     <Route path="/exceptions" element={<Exceptions/>}/>
     <Route path="/exceptions/:id" element={<CaseReview customers={customers.data ?? []}/>}/>
+    <Route path="/assistant" element={<DispatcherAI customers={customers.data ?? []}/>}/>
     <Route path="/documind" element={<DocuMind customers={customers.data ?? []}/>}/>
     <Route path="/documents" element={<Documents customers={customers.data ?? []}/>}/>
     <Route path="*" element={<Navigate to="/dispatch" replace/>}/>
@@ -252,6 +254,7 @@ function App() {
         {dispatcher ? <>
           <NavLink to="/dispatch"><Truck size={18}/>Dispatch desk</NavLink>
           <NavLink to="/exceptions"><ClipboardList size={18}/>Load exceptions</NavLink>
+          <NavLink to="/assistant"><Sparkles size={18}/>Dispatcher AI</NavLink>
           <NavLink to="/documind"><BookOpen size={18}/>DocuMind Chat</NavLink>
           <NavLink to="/documents"><FileText size={18}/>Documents</NavLink>
         </> : <NavLink to="/driver"><ClipboardList size={18}/>My driver portal</NavLink>}

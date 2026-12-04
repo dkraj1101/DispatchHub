@@ -15,6 +15,7 @@ from redis.exceptions import RedisError
 
 from auth import AuthUser, router as auth_router, require_dispatcher, require_driver
 from database import connect, initialize
+from service_auth import require_internal_service
 
 router = APIRouter(prefix="/api/operations")
 
@@ -48,6 +49,131 @@ def health():
     except psycopg.Error as error:
         raise HTTPException(503, "Database unavailable.") from error
     return {"status": "ready"}
+
+
+@router.post("/internal/outbox/claim")
+def claim_outbox(_service=Depends(require_internal_service)):
+    lease_token = uuid4()
+    with connect() as db:
+        row = db.execute("""
+            WITH candidate AS (
+                SELECT id FROM dispatch_outbox
+                WHERE published_at IS NULL
+                  AND (lease_until IS NULL OR lease_until < now())
+                ORDER BY created_at,id
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE dispatch_outbox AS outbox
+            SET lease_token=%s,lease_until=now()+interval '30 seconds',attempts=attempts+1
+            FROM candidate
+            WHERE outbox.id=candidate.id
+            RETURNING outbox.id,outbox.route_id,outbox.kind,outbox.created_at,
+                      outbox.lease_token
+        """, (lease_token,)).fetchone()
+    return dict(row) if row else None
+
+
+class OutboxLease(BaseModel):
+    lease_token: UUID
+
+
+@router.post("/internal/outbox/{event_id}/published")
+def mark_outbox_published(event_id: UUID, payload: OutboxLease,
+                          _service=Depends(require_internal_service)):
+    with connect() as db:
+        row = db.execute("""UPDATE dispatch_outbox
+                            SET published_at=now(),lease_token=NULL,lease_until=NULL
+                            WHERE id=%s AND lease_token=%s AND published_at IS NULL
+                            RETURNING id""", (event_id,payload.lease_token)).fetchone()
+    if not row:
+        raise HTTPException(409, "The outbox lease expired or was already completed.")
+    return {"published": True}
+
+
+@router.post("/internal/outbox/{event_id}/release")
+def release_outbox_lease(event_id: UUID, payload: OutboxLease,
+                         _service=Depends(require_internal_service)):
+    with connect() as db:
+        db.execute("""UPDATE dispatch_outbox
+                      SET lease_token=NULL,lease_until=NULL
+                      WHERE id=%s AND lease_token=%s AND published_at IS NULL""",
+                   (event_id,payload.lease_token))
+    return {"released": True}
+
+
+@router.get("/internal/support/{message_id}")
+def support_context(message_id: UUID, _service=Depends(require_internal_service)):
+    with connect() as db:
+        row = db.execute("""SELECT id,question,status FROM support_messages WHERE id=%s""",
+                         (message_id,)).fetchone()
+    return dict(row) if row else None
+
+
+class SupportResult(BaseModel):
+    status: str = Field(pattern="^(answered|escalated)$")
+    answer: str = Field(min_length=1, max_length=4000)
+    sources: list[dict] = Field(default_factory=list)
+    mode: str = Field(pattern="^(policy|ai|escalation)$")
+
+
+@router.post("/internal/support/{message_id}/result")
+def save_support_result(message_id: UUID, payload: SupportResult,
+                        _service=Depends(require_internal_service)):
+    with connect() as db:
+        row = db.execute("""UPDATE support_messages
+                            SET status=%s,answer=%s,sources=%s,mode=%s
+                            WHERE id=%s AND status='queued'
+                            RETURNING id""",
+                         (payload.status,payload.answer,Jsonb(payload.sources),
+                          payload.mode,message_id)).fetchone()
+    return {"updated": row is not None}
+
+
+@router.post("/internal/sms/claim")
+def claim_sms(_service=Depends(require_internal_service)):
+    with connect() as db:
+        db.execute("""UPDATE driver_sms_outbox
+                      SET status='unknown',error_code='send_interrupted',updated_at=now()
+                      WHERE status='sending' AND updated_at < now() - interval '5 minutes'""")
+        item = db.execute("""SELECT s.id,s.recipient,s.body,s.driver_id,
+                                    d.active,d.sms_opt_in,d.phone
+                             FROM driver_sms_outbox s
+                             JOIN drivers d ON d.id=s.driver_id
+                             WHERE s.status='queued'
+                             ORDER BY s.id
+                             LIMIT 1
+                             FOR UPDATE OF s SKIP LOCKED""").fetchone()
+        if not item:
+            return None
+        if (not item["active"] or not item["sms_opt_in"]
+                or item["phone"] != item["recipient"]):
+            db.execute("""UPDATE driver_sms_outbox
+                          SET status='failed',error_code='recipient_or_consent_changed',updated_at=now()
+                          WHERE id=%s AND status='queued'""", (item["id"],))
+            return None
+        return db.execute("""UPDATE driver_sms_outbox
+                             SET status='sending',updated_at=now()
+                             WHERE id=%s AND status='queued'
+                             RETURNING id,recipient,body""", (item["id"],)).fetchone()
+
+
+class SmsResult(BaseModel):
+    status: str = Field(pattern="^(submitted|failed|unknown)$")
+    provider_id: str | None = None
+    error_code: str | None = None
+
+
+@router.post("/internal/sms/{sms_id}/result")
+def save_sms_result(sms_id: int, payload: SmsResult,
+                    _service=Depends(require_internal_service)):
+    with connect() as db:
+        row = db.execute("""UPDATE driver_sms_outbox
+                            SET status=%s,provider_id=%s,error_code=%s,updated_at=now()
+                            WHERE id=%s AND status='sending'
+                            RETURNING id""",
+                         (payload.status,payload.provider_id,payload.error_code,sms_id)).fetchone()
+    return {"updated": row is not None}
 
 
 class DriverForm(BaseModel):
@@ -319,6 +445,8 @@ async def lifespan(_app):
 
 app = FastAPI(title="DispatchHub Operations", lifespan=lifespan)
 import scheduling  # Register routes on the shared operations router.
+
+import assistant_operations  # Register dispatcher AI operations.
 
 app.include_router(router)
 app.include_router(auth_router)

@@ -6,3 +6,13 @@
 .wave-list{display:grid;gap:12px}.wave-card{padding:12px 14px;border:1px solid #dfe6f1;border-radius:12px;background:#fbfcff}.wave-card .rowline{border-top:0;padding:0}.wave-card .wave-editor{margin-top:14px;padding-top:14px;border-top:1px solid #e1e7f0}.wave-card .wave-editor h3{margin:0;font-size:1rem}
 @media(max-width:620px){.rowline{align-items:flex-start;flex-direction:column}}
 
+
+.assistant-tabs { display: flex; flex-wrap: wrap; gap: .55rem; margin: 1rem 0; }
+.assistant-card { padding: 1.25rem; max-width: 75rem; }
+.assistant-card fieldset { display: grid; gap: .85rem; border: 0; padding: 0; margin: 0 0 1rem; min-width: 0; }
+.assistant-card fieldset button { justify-self: start; }
+.assistant-card label:not(.check) { display: grid; gap: .35rem; }
+.assistant-answer, .assistant-result { white-space: pre-wrap; overflow-wrap: anywhere; }
+.assistant-result { max-height: 30rem; overflow: auto; }
+.assistant-table { overflow-x: auto; }
+.assistant-table th, .assistant-table td { padding: .5rem; text-align: left; }

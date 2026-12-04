@@ -1,6 +1,5 @@
 """DispatchHub's persistent document and exception workflows."""
 import json
-import math
 import os
 import re
 import time
@@ -15,11 +14,13 @@ from pydantic import BaseModel, Field
 from pypdf.errors import PyPdfError
 from psycopg.types.json import Jsonb
 
-from auth import require_dispatcher
+from auth_client import require_dispatcher
 from database import connect
 from documind import NO_ANSWER, generate_answer, read_pages, terms
+from service_auth import require_internal_service
 
 router = APIRouter(prefix="/api/copilot", dependencies=[Depends(require_dispatcher)])
+internal_router = APIRouter(prefix="/internal")
 CLIENTS = {"northstar": ("Northstar Retail", 60), "lakeview": ("Lakeview Foods", 30), "pinecrest": ("Pinecrest Supply", 120)}
 ROOT = Path(__file__).resolve().parent
 
@@ -32,6 +33,12 @@ def database():
 
 def initialize_demo_data():
     with database() as db:
+        db.execute("""INSERT INTO driver_policy_chunks(document,page,passage) VALUES
+                      ('Delivery Field Guide',1,'If a recipient is absent or an address is inaccessible, record the attempted delivery, keep the package secure, and contact dispatch before marking it delivered.'),
+                      ('Delivery Field Guide',2,'If a package is damaged, keep the package secure, record the damage in the delivery notes, and notify dispatch. Follow dispatcher instructions before handing over a damaged package.'),
+                      ('Delivery Field Guide',3,'If a vehicle breakdown or safety issue interrupts delivery, stop in a safe place when possible. For immediate danger, contact local emergency services. Contact dispatch when it is safe and share the route ID.'),
+                      ('Delivery Field Guide',4,'If an address does not match the shipping label, pause the delivery and ask dispatch to verify the destination. Record the discrepancy in your delivery notes.')
+                      ON CONFLICT DO NOTHING""")
         if db.execute("SELECT EXISTS(SELECT 1 FROM copilot_documents)").fetchone()["exists"]:
             return
         for offset, (customer, (name, threshold)) in enumerate(CLIENTS.items()):
@@ -79,7 +86,7 @@ def embeddings(texts):
 
 def retrieve(db, customer, question, mode="keyword"):
     rows = [dict(row) for row in db.execute("""
-        SELECT c.id,c.page,c.excerpt,c.embedding AS vector,c.embedding_model AS vector_model,
+        SELECT c.id,c.page,c.excerpt,c.embedding IS NOT NULL AS embedded,c.embedding_model AS vector_model,
                d.title,d.version,d.id document_id
         FROM copilot_chunks c JOIN copilot_documents d ON c.document_id=d.id
         WHERE d.customer=%s AND d.active=true ORDER BY c.id
@@ -97,20 +104,22 @@ def retrieve(db, customer, question, mode="keyword"):
         if rows:
             try:
                 model = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
-                missing = [row for row in rows if row["vector_model"] != model or not row["vector"]]
-                model, vectors, tokens = embeddings([question] + [row["excerpt"] for row in missing])
-                for row, vector in zip(missing, vectors[1:], strict=True):
-                    serialized = json.dumps(vector)
-                    db.execute("UPDATE copilot_chunks SET embedding=%s,embedding_model=%s WHERE id=%s",
-                               (serialized,model,row["id"]))
-                    row["vector"] = serialized
-                q = vectors[0]
-                q_norm = math.sqrt(sum(x*x for x in q))
-                def similarity(row):
-                    vector = json.loads(row["vector"])
-                    denominator = q_norm * math.sqrt(sum(x*x for x in vector))
-                    return sum(a*b for a, b in zip(q, vector, strict=True)) / denominator if denominator else 0
-                semantic = sorted(rows, key=similarity, reverse=True)
+                missing = [row for row in rows if row["vector_model"] != model or not row["embedded"]]
+                model, query_vectors, tokens = embeddings([question])
+                for start in range(0, len(missing), 64):
+                    batch = missing[start:start + 64]
+                    _, vectors, batch_tokens = embeddings([row["excerpt"] for row in batch])
+                    tokens += batch_tokens
+                    for row, vector in zip(batch, vectors, strict=True):
+                        db.execute("UPDATE copilot_chunks SET embedding=%s,embedding_model=%s WHERE id=%s",
+                                   (json.dumps(vector),model,row["id"]))
+                ranked = db.execute("""
+                    SELECT c.id FROM copilot_chunks c JOIN copilot_documents d ON d.id=c.document_id
+                    WHERE d.active AND d.customer=%s AND c.embedding_model=%s AND c.embedding IS NOT NULL
+                    ORDER BY c.embedding::vector <=> %s::vector,c.id LIMIT 20
+                """, (customer, model, json.dumps(query_vectors[0]))).fetchall()
+                by_id = {row["id"]: row for row in rows}
+                semantic = [by_id[row["id"]] for row in ranked if row["id"] in by_id]
             except (APIError, ValueError) as error:
                 raise HTTPException(502, "Embedding search failed. Check the model and API balance, or try keyword search.") from error
     ranking = keyword
@@ -122,7 +131,71 @@ def retrieve(db, customer, question, mode="keyword"):
             for rank, row in enumerate(listing, 1):
                 scores[row["id"]] = scores.get(row["id"], 0) + 1 / (60 + rank)
         ranking = sorted((row for row in rows if row["id"] in scores), key=lambda row: -scores[row["id"]])
-    return [{key: value for key, value in row.items() if key not in {"vector", "vector_model"}} for row in ranking[:3]], tokens
+    return [{key: value for key, value in row.items() if key not in {"embedded", "vector_model"}} for row in ranking[:3]], tokens
+
+
+def retrieve_driver_policy(question, use_ai):
+    with database() as db:
+        keywords = db.execute("""
+            SELECT id,document,page,passage,version,
+                   ts_rank(search_tokens, plainto_tsquery('english',%s)) AS rank
+            FROM driver_policy_chunks
+            WHERE search_tokens @@ plainto_tsquery('english',%s)
+            ORDER BY rank DESC,id LIMIT 4
+        """, (question,question)).fetchall()
+        if not keywords:
+            query_terms = terms(question)
+            rows = db.execute(
+                "SELECT id,document,page,passage,version FROM driver_policy_chunks ORDER BY id"
+            ).fetchall()
+            keywords = sorted(
+                (row for row in rows if query_terms & terms(row["passage"])),
+                key=lambda row: -len(query_terms & terms(row["passage"])),
+            )[:4]
+        if not use_ai:
+            return [dict(row) for row in keywords[:3]]
+
+        model = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
+        missing = db.execute("""
+            SELECT id,passage FROM driver_policy_chunks
+            WHERE embedding_model IS DISTINCT FROM %s ORDER BY id LIMIT 64
+        """, (model,)).fetchall()
+        response = openai_client().embeddings.create(
+            model=model,
+            dimensions=1536,
+            input=[question] + [row["passage"] for row in missing],
+        )
+        vectors = [item.embedding for item in sorted(response.data, key=lambda value: value.index)]
+        for row, vector in zip(missing, vectors[1:], strict=True):
+            db.execute(
+                "UPDATE driver_policy_chunks SET embedding=%s::vector,embedding_model=%s WHERE id=%s",
+                ("[" + ",".join(str(float(value)) for value in vector) + "]",model,row["id"]),
+            )
+        semantic = db.execute("""
+            SELECT id,document,page,passage,version FROM driver_policy_chunks
+            WHERE embedding_model=%s AND embedding IS NOT NULL
+            ORDER BY embedding <=> %s::vector LIMIT 4
+        """, (model,"[" + ",".join(str(float(value)) for value in vectors[0]) + "]")).fetchall()
+        scores, records = {}, {}
+        for listing in (keywords, semantic):
+            for rank, row in enumerate(listing, 1):
+                records[row["id"]] = dict(row)
+                scores[row["id"]] = scores.get(row["id"], 0) + 1 / (60 + rank)
+        return [records[identifier] for identifier in
+                sorted(scores, key=scores.get, reverse=True)[:3]]
+
+
+class DriverPolicySearch(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    use_ai: bool = False
+
+
+@internal_router.post("/driver-policies/search", dependencies=[Depends(require_internal_service)])
+def search_driver_policy(payload: DriverPolicySearch):
+    try:
+        return retrieve_driver_policy(payload.question, payload.use_ai)
+    except APIError as error:
+        raise HTTPException(502, "Driver policy search failed.") from error
 
 
 @router.get("/customers")

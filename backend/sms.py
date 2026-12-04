@@ -35,26 +35,4 @@ def submit(config, recipient, body):
         return "unknown", None, "provider_result_unknown"
 
 
-def process_sms(connect):
-    config = configuration()
-    if config is None:
-        return
-    with connect() as db:
-        db.execute("""UPDATE driver_sms_outbox SET status='unknown',error_code='send_interrupted',updated_at=now()
-                      WHERE status='sending' AND updated_at < now() - interval '5 minutes'""")
-        item = db.execute("""SELECT s.id,s.recipient,s.body,s.driver_id FROM driver_sms_outbox s
-                             WHERE s.status='queued' ORDER BY s.id LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
-        if not item:
-            return
-        driver = db.execute("SELECT active,sms_opt_in,phone FROM drivers WHERE id=%s", (item["driver_id"],)).fetchone()
-        if not driver["active"] or not driver["sms_opt_in"] or driver["phone"] != item["recipient"]:
-            db.execute("""UPDATE driver_sms_outbox SET status='failed',error_code='recipient_or_consent_changed',updated_at=now()
-                          WHERE id=%s""", (item["id"],))
-            return
-        db.execute("UPDATE driver_sms_outbox SET status='sending',updated_at=now() WHERE id=%s", (item["id"],))
-    # A crash or timeout can leave the provider outcome unknown. Avoid automatic duplicate texts.
-    state, identifier, error = submit(config,item["recipient"],item["body"])
-    with connect() as db:
-        db.execute("""UPDATE driver_sms_outbox SET status=%s,provider_id=%s,error_code=%s,updated_at=now()
-                      WHERE id=%s AND status='sending'""", (state,identifier,error,item["id"]))
 

@@ -2,12 +2,14 @@
 
 A React dispatch desk and driver portal backed by Python services. Plan a route,
 assign an active driver, record delivery attempts, and handle driver questions.
-The operations database is PostgreSQL with pgvector. Kafka carries events from
-a transactional outbox, Redis rate-limits chat submissions, and an independent
-worker handles support questions. A self-hosted Keycloak realm authenticates
-users; PostgreSQL maps verified identities to dispatcher or driver roles.
-DocuMind and operations data share PostgreSQL. Existing DocuMind records are
-imported once from the previous SQLite volume, which remains untouched.
+Operations, DocuMind, Worker, and Keycloak each have a separate logical
+PostgreSQL database and runtime role on one PostgreSQL server. Kafka carries
+events from the Operations transactional outbox, Redis rate-limits chat
+submissions, and the independent Worker uses internal APIs rather than reading
+Operations or DocuMind tables. A self-hosted Keycloak realm authenticates
+users; Operations maps verified identities to dispatcher or driver roles.
+Existing DocuMind records are imported once from the previous SQLite volume,
+which remains untouched.
 The frontend is written in TypeScript; TanStack Query manages API data loading,
 caching, and updates, while React state is used for local form and view state.
 
@@ -18,14 +20,32 @@ In Codespaces, forward port 8080 privately. On your computer, open
 http://localhost:8080.
 
 ```bash
-cp .env.example .env
+# New installations only; do not overwrite existing credentials.
+cp -n .env.example .env
 ```
 
-Set `KEYCLOAK_ADMIN_PASSWORD` to a strong local development password and set
+Set `KEYCLOAK_ADMIN_PASSWORD`, `POSTGRES_PASSWORD`, each service database
+password, and `SERVICE_TOKEN` to strong local development secrets. Set
 `DISPATCHER_EMAIL` to the email address that will own the dispatcher account.
+Use distinct URL-safe database passwords (for example, random hex strings).
+For an existing PostgreSQL volume, retain its current admin password. Keep all values in the ignored
+`.env` file.
 The optional `OPENAI_API_KEY` enables generated document answers; dispatch and
 driver workflows work without it. Do not commit `.env` or use these local
 development settings on a public deployment.
+
+If you are upgrading an existing Compose install that used Keycloak's local
+database, first export its realm and users while preserving its named volume:
+
+```bash
+docker compose stop web worker operations documind keycloak
+docker compose --profile migration run --rm --no-deps keycloak-export
+```
+
+Set `KEYCLOAK_IMPORT_DIR=./keycloak/local-import` in `.env` before starting the
+updated stack. The export directory is ignored by Git and contains credential
+data. Do not publish or commit it. The old Keycloak volume and the original
+`dispatch` database are retained.
 
 ```bash
 docker compose up -d --build
@@ -43,18 +63,41 @@ After authentication, drivers see only their own portal; dispatchers see
 dispatch operations, document tools, and read-only driver inspection. Backend
 authorization independently enforces the same roles and driver ownership.
 
-## Database and migration
+## Database ownership and migration
 
-The PostgreSQL schema is additive and initializes automatically. On startup,
-DocuMind checks the mounted legacy SQLite volume, copies its documents,
-passages, loads, cases, audit history, and metrics in one repeat-safe
-transaction, then records that the import completed. The old named volume is
-mounted read-only and is never deleted. If the SQLite database is absent, the
-existing fictional DocuMind sample records are seeded in PostgreSQL.
+The database-bootstrap job creates `dispatch_operations`,
+`dispatch_documind`, `dispatch_worker`, and `dispatch_keycloak` with distinct
+runtime roles. The database-migrate job copies existing Operations and
+DocuMind records from the original `dispatch` database. A completion marker in each
+target makes reruns safe. Conflicts abort rather than silently skipping data.
+Bootstrap restricts connection privileges on the dedicated cluster; neither job
+rewrites legacy rows. Back up the volumes before upgrading. Existing DocuMind
+records in the mounted SQLite volume are then imported once into the
+DocuMind database; the volume remains read-only. Additive schemas initialize
+automatically, and fictional DocuMind sample records are seeded only when
+needed.
 
-Operations creates the schema and fictional field guide on startup. The
-PostgreSQL volume persists drivers, routes, assignments, outbox events,
-availability, waves, and DocuMind data. Connect to inspect the database:
+Operations owns drivers, routes, assignments, outbox events, availability,
+waves, SMS outbox, support messages, and app roles. DocuMind owns document
+passages and Copilot records. Worker owns processed-event receipts. Keycloak
+owns its identity-provider schema. Web has no database credentials. Worker
+claims/publishes Operations outbox events, processes support through internal
+Operations and DocuMind APIs, and claims SMS through Operations; it only writes
+its own processed-event database.
+
+To inspect the databases with DBeaver, connect to `localhost:5432` using the
+matching database and role below. Use the corresponding password from `.env`:
+
+| Database | Username / role | Owner |
+| --- | --- | --- |
+| `dispatch_operations` | `dispatch_operations_app` | Operations |
+| `dispatch_documind` | `dispatch_documind_app` | DocuMind |
+| `dispatch_worker` | `dispatch_worker_app` | Worker |
+| `dispatch_keycloak` | `dispatch_keycloak_app` | Keycloak |
+
+The administrative `dispatch` database remains available for migration and
+legacy inspection. App containers do not use its admin credentials. Connect
+with the following command to inspect it:
 
 ```bash
 docker compose exec postgres psql -U dispatch -d dispatch
@@ -64,10 +107,10 @@ Try these read-only SQL statements:
 
 ```sql
 SELECT id, name, driver_id, status, next_stop FROM delivery_routes;
-SELECT kind, route_id, created_at FROM delivery_events ORDER BY created_at;
-SELECT kind, published_at FROM dispatch_outbox ORDER BY created_at;
-SELECT route_id, status, mode FROM support_messages;
 ```
+
+Run equivalent read-only queries after connecting to `dispatch_operations` to
+inspect the migrated/current records.
 
 Each operational write and its outbox row commit together. The worker publishes
 the event and then marks it published; a crash can replay an event. Chat
@@ -90,9 +133,15 @@ kind load docker-image --name dispatchhub dispatchhub-backend:local dispatchhub-
 kubectl create namespace dispatchhub
 ```
 
-Create the realm ConfigMap and `deploy/k8s.local.env` with `DATABASE_URL`,
-`POSTGRES_PASSWORD`, `DISPATCHER_EMAIL`, `KEYCLOAK_ADMIN_PASSWORD`, and
-optionally `OPENAI_API_KEY`. The local Keycloak endpoints are configured in
+Create the realm ConfigMap and `deploy/k8s.local.env` with
+`DATABASE_ADMIN_URL`, `LEGACY_DATABASE_URL`, `OPERATIONS_DATABASE_URL`,
+`DOCUMIND_DATABASE_URL`, `WORKER_DATABASE_URL`, `POSTGRES_PASSWORD`, each
+service database password, `KEYCLOAK_DB_PASSWORD`, `SERVICE_TOKEN`,
+`DISPATCHER_EMAIL`, `KEYCLOAK_ADMIN_PASSWORD`, and optionally `OPENAI_API_KEY`.
+The three service URLs are complete PostgreSQL connection strings for their
+matching app roles and databases. Keep the two admin/legacy URLs scoped to the
+bootstrap and migration Jobs only. Run the database Jobs before relying on the
+application deployments. The local Keycloak endpoints are configured in
 `deploy/kubernetes.json`; port-forward Keycloak on port 8081 as well as the
 web service.
 
@@ -100,6 +149,8 @@ web service.
 kubectl -n dispatchhub create configmap keycloak-realm --from-file=dispatchhub-realm.json=keycloak/dispatchhub-realm.json
 kubectl -n dispatchhub create secret generic dispatchhub-secrets --from-env-file=deploy/k8s.local.env
 kubectl apply -f deploy/kubernetes.json
+kubectl -n dispatchhub wait --for=condition=complete job/database-bootstrap --timeout=5m
+kubectl -n dispatchhub wait --for=condition=complete job/database-migrate --timeout=5m
 kubectl -n dispatchhub get pods
 kubectl -n dispatchhub port-forward service/web 8080:80
 ```
@@ -179,3 +230,65 @@ This edition sends notification texts with links to the portal. Driver responses
 are submitted in the portal. The app does not host a reply-SMS webhook or a
 carrier-delivery callback.
 
+
+## Dispatcher AI
+
+Sign in as a dispatcher and open **Dispatcher AI**. The assistant is served by
+DocuMind, which owns policy retrieval, model requests, feedback, and usage records.
+Operations owns driver search, live route counts, wave capacity, and assignment
+writes. DocuMind forwards the signed dispatcher credential to Operations, where
+Operations independently authorizes the request. Each service uses its own
+database role. The Worker continues to consume outbox events and send queued SMS.
+
+| Workspace | What it does |
+| --- | --- |
+| Policy chat | Select a customer collection and ask a question. PostgreSQL ranks active passages with pgvector cosine distance and keyword matching. Responses stream with inspectable sources, and completed answers are checked for valid citation IDs. |
+| Driver search | An OpenAI Agents SDK planner turns a question into supported filters. Operations validates the filters and runs a parameterized read-only query. |
+| Assignment review | Operations ranks eligible driver and wave pairs by start time. Approval rechecks the route, driver, confirmed availability, and wave capacity in one transaction. Repeating the same approval reuses its receipt. |
+| Daily report | Select a depot service date for a structured summary backed by route counts and wave utilization. |
+| Workbook | Upload an XLSX with first-row headers. LangGraph runs a model planning step and then a local calculation. Supported requests include counts, sums, means, minima, maxima, and previews. Only the question and sheet and column names go to OpenAI. |
+| Delivery image | Upload a PNG or JPEG for structured extraction. The selected image goes to OpenAI. The review output does not update a route. |
+| AI usage | Review 30 days of model calls, failures, latency, tokens, and policy feedback. Optional pricing variables show estimated generation costs for the configured chat model. Estimates use configured list rates and exclude billing adjustments and embedding charges. |
+
+Compose passes the existing `OPENAI_API_KEY` and `OPENAI_MODEL` to DocuMind.
+The model must support the Responses API, structured output, and image inputs.
+If OpenAI returns HTTP 401, check whether the key in the local `.env` is still
+valid for its project before testing model features again. The Operations
+assignment workflow runs independently of provider availability. The
+`AI_INPUT_USD_PER_MILLION` and `AI_OUTPUT_USD_PER_MILLION` settings are optional.
+
+### MCP and evaluation
+
+Configure an MCP client's local stdio command as `python backend/dispatch_mcp.py`
+from this directory using the backend Python environment. Supply
+`OPERATIONS_API_URL=http://127.0.0.1:8080` and set
+`DISPATCHHUB_ACCESS_TOKEN` to a short-lived dispatcher bearer token through the
+client's secret environment. The server exposes daily counts and eligible pairs
+and authorizes through Operations. The MCP client should be trusted with the
+read access of the token.
+
+From the same Python environment, set `DISPATCHHUB_ACCESS_TOKEN` and run
+`python backend/evaluate.py --modes keyword hybrid`. Add `--generate` to run the
+cited-answer path. The fixtures measure expected source and abstention matches.
+Helpful and needs-review ratings are operator feedback. They do not measure
+semantic correctness independently.
+
+### Learning path through the implementation
+
+- Start with the Responses API, structured output, and streaming in
+  `backend/dispatcher_ai.py`.
+  [OpenAI AI Application Development](https://developers.openai.com/tracks/ai-application-development),
+  [OpenAI API Quickstart](https://developers.openai.com/api/docs/quickstart)
+- Follow FastAPI dependencies and SQL validation in
+  `backend/assistant_operations.py`.
+  [FastAPI Tutorial](https://fastapi.tiangolo.com/tutorial/)
+- Compare the workbook graph and the driver planner to study where orchestration,
+  schema validation, and deterministic execution fit.
+  [LangChain Academy](https://academy.langchain.com/),
+  [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/)
+- Review token usage and retrieval ranking, then relate model limits and
+  embeddings to the underlying LLM concepts.
+  [Hugging Face Learn](https://huggingface.co/learn),
+  [pgvector](https://github.com/pgvector/pgvector)
+- Inspect the read-only tool definitions in `backend/dispatch_mcp.py`.
+  [MCP Documentation](https://modelcontextprotocol.io/)

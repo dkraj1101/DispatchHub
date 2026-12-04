@@ -205,24 +205,27 @@ def assign_wave(wave_id: int, route_id: int, _user: AuthUser = Depends(require_d
         route = get_route(db,route_id,lock=True)
         if not driver or route["status"] != "assigned" or route["driver_id"] != driver["id"]:
             raise HTTPException(409, "Assign an active driver to a route that has not started.")
-        wave = db.execute("SELECT * FROM loading_waves WHERE id=%s FOR UPDATE", (wave_id,)).fetchone()
-        if not wave or wave["service_date"] != route["service_date"]:
-            raise HTTPException(409, "Choose a loading wave for the route’s service date.")
-        current = db.execute("SELECT wave_id FROM loading_wave_assignments WHERE route_id=%s", (route_id,)).fetchone()
-        if current and current["wave_id"] == wave_id:
-            return {"sms_queued": False, "assigned": True}
-        available = db.execute("""SELECT id FROM driver_availability WHERE driver_id=%s AND service_date=%s
-            AND status='available' AND starts_at<=%s AND ends_at>=%s""",
-            (driver["id"],wave["service_date"],wave["starts_at"],wave["ends_at"])).fetchone()
-        if not available:
-            raise HTTPException(409, "The driver’s submitted availability must cover this wave.")
-        count = db.execute("SELECT count(*) AS count FROM loading_wave_assignments WHERE wave_id=%s", (wave_id,)).fetchone()["count"]
-        if count >= wave["capacity"]:
-            raise HTTPException(409, "The loading wave is full.")
-        db.execute("""INSERT INTO loading_wave_assignments(route_id,driver_id,wave_id) VALUES (%s,%s,%s)
-                      ON CONFLICT(route_id) DO UPDATE SET driver_id=EXCLUDED.driver_id,wave_id=EXCLUDED.wave_id,assigned_at=now()""",
-                   (route_id,driver["id"],wave_id))
-        start = wave["starts_at"].isoformat(timespec="minutes")
-        return {"assigned": True, "sms_queued": queue_sms(db, driver,
-            f"Loading wave update for {wave['service_date'].isoformat()} at {start} depot time. Open the Driver Portal for your zone and route.", "wave")}
+        return assign_wave_in_transaction(db, route, driver, wave_id)
 
+
+def assign_wave_in_transaction(db, route, driver, wave_id):
+    wave = db.execute("SELECT * FROM loading_waves WHERE id=%s FOR UPDATE", (wave_id,)).fetchone()
+    if not wave or wave["service_date"] != route["service_date"]:
+        raise HTTPException(409, "Choose a loading wave for the route’s service date.")
+    current = db.execute("SELECT wave_id FROM loading_wave_assignments WHERE route_id=%s", (route["id"],)).fetchone()
+    if current and current["wave_id"] == wave_id:
+        return {"sms_queued": False, "assigned": True}
+    available = db.execute("""SELECT id FROM driver_availability WHERE driver_id=%s AND service_date=%s
+        AND status='available' AND starts_at<=%s AND ends_at>=%s""",
+        (driver["id"],wave["service_date"],wave["starts_at"],wave["ends_at"])).fetchone()
+    if not available:
+        raise HTTPException(409, "The driver’s submitted availability must cover this wave.")
+    count = db.execute("SELECT count(*) AS count FROM loading_wave_assignments WHERE wave_id=%s", (wave_id,)).fetchone()["count"]
+    if count >= wave["capacity"]:
+        raise HTTPException(409, "The loading wave is full.")
+    db.execute("""INSERT INTO loading_wave_assignments(route_id,driver_id,wave_id) VALUES (%s,%s,%s)
+                  ON CONFLICT(route_id) DO UPDATE SET driver_id=EXCLUDED.driver_id,wave_id=EXCLUDED.wave_id,assigned_at=now()""",
+               (route["id"],driver["id"],wave_id))
+    start = wave["starts_at"].isoformat(timespec="minutes")
+    return {"assigned": True, "sms_queued": queue_sms(db, driver,
+        f"Loading wave update for {wave['service_date'].isoformat()} at {start} depot time. Open the Driver Portal for your zone and route.", "wave")}
