@@ -1,5 +1,6 @@
 """DispatchHub's persistent document and exception workflows."""
 import json
+import logging
 import os
 import re
 import time
@@ -23,6 +24,7 @@ router = APIRouter(prefix="/api/copilot", dependencies=[Depends(require_dispatch
 internal_router = APIRouter(prefix="/internal")
 CLIENTS = {"northstar": ("Northstar Retail", 60), "lakeview": ("Lakeview Foods", 30), "pinecrest": ("Pinecrest Supply", 120)}
 ROOT = Path(__file__).resolve().parent
+logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -98,9 +100,9 @@ def retrieve(db, customer, question, mode="keyword"):
     )
     semantic = []
     tokens = None
+    if mode != "keyword" and not ai_enabled():
+        return public_sources(keyword), None, "keyword"
     if mode != "keyword":
-        if not ai_enabled():
-            raise HTTPException(409, "Set OPENAI_API_KEY to use semantic or hybrid search.")
         if rows:
             try:
                 model = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
@@ -121,7 +123,8 @@ def retrieve(db, customer, question, mode="keyword"):
                 by_id = {row["id"]: row for row in rows}
                 semantic = [by_id[row["id"]] for row in ranked if row["id"] in by_id]
             except (APIError, ValueError) as error:
-                raise HTTPException(502, "Embedding search failed. Check the model and API balance, or try keyword search.") from error
+                logger.warning("Embedding search failed (%s); using keyword search", type(error).__name__)
+                return public_sources(keyword), tokens, "keyword"
     ranking = keyword
     if mode == "semantic":
         ranking = semantic
@@ -131,7 +134,12 @@ def retrieve(db, customer, question, mode="keyword"):
             for rank, row in enumerate(listing, 1):
                 scores[row["id"]] = scores.get(row["id"], 0) + 1 / (60 + rank)
         ranking = sorted((row for row in rows if row["id"] in scores), key=lambda row: -scores[row["id"]])
-    return [{key: value for key, value in row.items() if key not in {"embedded", "vector_model"}} for row in ranking[:3]], tokens
+    return public_sources(ranking), tokens, mode
+
+
+def public_sources(ranking):
+    return [{key: value for key, value in row.items() if key not in {"embedded", "vector_model"}}
+            for row in ranking[:3]]
 
 
 def retrieve_driver_policy(question, use_ai):
@@ -193,9 +201,10 @@ class DriverPolicySearch(BaseModel):
 @internal_router.post("/driver-policies/search", dependencies=[Depends(require_internal_service)])
 def search_driver_policy(payload: DriverPolicySearch):
     try:
-        return retrieve_driver_policy(payload.question, payload.use_ai)
-    except APIError as error:
-        raise HTTPException(502, "Driver policy search failed.") from error
+        return retrieve_driver_policy(payload.question, payload.use_ai and ai_enabled())
+    except (APIError, ValueError) as error:
+        logger.warning("Driver policy semantic search failed (%s); using keyword search", type(error).__name__)
+        return retrieve_driver_policy(payload.question, False)
 
 
 @router.get("/customers")
@@ -268,7 +277,7 @@ def query(payload: Query):
         raise HTTPException(400, "Enter a question.")
     started = time.perf_counter()
     with database() as db:
-        sources, tokens = retrieve(db, payload.customer, payload.question, payload.mode)
+        sources, tokens, retrieval_mode = retrieve(db, payload.customer, payload.question, payload.mode)
         answer = NO_ANSWER
         if sources and payload.generate and ai_enabled():
             try:
@@ -276,13 +285,16 @@ def query(payload: Query):
                 cited_ids = {identifier for identifier, _ in cited}
                 sources = [source for source in sources if source["id"] in cited_ids]
             except (APIError, ValueError) as error:
-                raise HTTPException(502, "The model could not produce an answer. Try document search or check the API configuration.") from error
+                logger.warning("DocuMind answer generation failed (%s)", type(error).__name__)
+                answer = "AI could not generate an answer. Matching passages are below."
         elif sources:
             answer = "Matching passages are below."
+        if retrieval_mode != payload.mode:
+            answer = "Semantic search was unavailable, so keyword search was used. " + answer
         elapsed = int((time.perf_counter() - started) * 1000)
         db.execute("""INSERT INTO copilot_metrics(operation,mode,elapsed_ms,retrieved_ids,tokens,recorded_at)
                       VALUES (%s,%s,%s,%s,%s,%s)""",
-                   ("query",payload.mode,elapsed,Jsonb([source["id"] for source in sources]),tokens,now()))
+                   ("query",retrieval_mode,elapsed,Jsonb([source["id"] for source in sources]),tokens,now()))
     return {"answer": answer, "sources": sources, "metrics": {"elapsed_ms": elapsed, "embedding_tokens": tokens}}
 
 
@@ -301,7 +313,7 @@ def extract(message):
     if ai_enabled():
         try:
             result = openai_client().responses.parse(
-                model=os.getenv("OPENAI_MODEL", "gpt-6-luna"),
+                model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
                 instructions="Extract only explicit facts from the driver update. Use null for missing fields. Never infer an ETA. Normalize a delay to whole minutes.",
                 input=message, text_format=Extraction, store=False,
             )
@@ -372,7 +384,7 @@ def create_case(payload: Intake):
                 if ai_enabled():
                     try:
                         generated = openai_client().responses.create(
-                            model=os.getenv("OPENAI_MODEL", "gpt-6-luna"),
+                            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
                             instructions="Write a brief customer delay message using only the supplied load ID, customer, and delay. Say a confirmed ETA will follow. Return the message only.",
                             input=json.dumps({"customer": name, "load_id": identifier, "delay_minutes": extracted.delay_minutes}),
                             max_output_tokens=600, store=False,

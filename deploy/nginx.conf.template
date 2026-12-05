@@ -20,6 +20,11 @@ server {
     set $documind_upstream documind:8000;
     proxy_pass http://$documind_upstream;
     proxy_set_header Host $host;
+    error_page 502 504 =503 @documind_unavailable;
+  }
+  location @documind_unavailable {
+    default_type application/json;
+    return 503 '{"detail":"The document service is temporarily unavailable."}';
   }
   location / {
     try_files $uri $uri/ /index.html;

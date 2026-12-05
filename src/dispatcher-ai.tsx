@@ -14,7 +14,7 @@ type Usage = {
 };
 type Report = {
   facts: { routes: {status: string; total: number}[]; waves: {zone: string; starts_at: string; capacity: number; allocated: number}[] };
-  summary: { headline: string; observations: string[]; follow_up: string[] };
+  summary: { headline: string; observations: string[]; follow_up: string[] } | null;
 };
 
 const tasks = [
@@ -28,7 +28,7 @@ function api<T>(path: string, body?: unknown) {
 }
 
 async function streamPolicy(question: string, customer: string, onDelta: (delta: string) => void,
-                            onSources: (sources: Source[]) => void) {
+                            onSources: (sources: Source[]) => void, onNotice: (notice: string) => void) {
   const response = await fetch('/api/ai/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (getAccessToken() ?? '') },
@@ -53,6 +53,7 @@ async function streamPolicy(question: string, customer: string, onDelta: (delta:
         if (event === 'event: done') return payload as string | null;
         if (event === 'event: delta') onDelta(payload);
         if (event === 'event: sources') onSources(payload);
+        if (event === 'event: notice') onNotice(payload);
         if (event === 'event: failure') throw new Error(payload);
         buffer = buffer.slice(end + 2);
         end = buffer.indexOf('\n\n');
@@ -83,6 +84,7 @@ function AssistantTool({ task, customers }: { task: Task; customers: Customer[] 
   const [routeId, setRouteId] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [answer, setAnswer] = useState('');
   const [sources, setSources] = useState<Source[]>([]);
   const [answerId, setAnswerId] = useState<string | null>(null);
@@ -102,12 +104,12 @@ function AssistantTool({ task, customers }: { task: Task; customers: Customer[] 
 
   async function run(event: FormEvent) {
     event.preventDefault();
-    setError(''); setPending(true); setAnswer(''); setSources([]); setAnswerId(null); setRated(false);
+    setError(''); setNotice(''); setPending(true); setAnswer(''); setSources([]); setAnswerId(null); setRated(false);
     setDrivers(undefined); setReport(undefined); setOutput(undefined); setCandidates(undefined); setSelection(undefined); setApproved(false);
     try {
       if (task === 'policy') {
         setAnswerId(await streamPolicy(question, customer || customers[0]?.id,
-          delta => setAnswer(text => text + delta), setSources));
+          delta => setAnswer(text => text + delta), setSources, setNotice));
       }
       if (task === 'drivers') setDrivers(await api<Driver[]>('/drivers', { question }));
       if (task === 'assign') setCandidates(await operationsApi<Candidate[]>('/assistant/recommend/' + routeId));
@@ -204,6 +206,7 @@ function AssistantTool({ task, customers }: { task: Task; customers: Customer[] 
       </fieldset>
     </form>
     {error && <p role="alert" className="error">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
     {answer && <p className="assistant-answer">{answer}</p>}
     {sources.map(source => <details key={source.id}><summary>[{source.id}] {source.title} · page {source.page}</summary><p>{source.excerpt}</p></details>)}
     {answerId && !rated && <div className="assistant-tabs"><button className="secondary" disabled={pending} onClick={() => rate(true)}>Helpful</button>
@@ -223,11 +226,14 @@ function AssistantTool({ task, customers }: { task: Task; customers: Customer[] 
     </> : <p>No eligible driver and wave pairs are available.</p>)}
     {approved && <p role="status">Driver and loading wave assigned.</p>}
     {report && <>
-      <h2>{report.summary.headline}</h2>
-      <ul>{report.summary.observations.map((item, index) => <li key={index}>{item}</li>)}</ul>
-      <h3>Suggested follow-up</h3>
-      <ul>{report.summary.follow_up.map((item, index) => <li key={index}>{item}</li>)}</ul>
-      <details><summary>Operational counts</summary>
+      {report.summary ? <>
+        <h2>{report.summary.headline}</h2>
+        <ul>{report.summary.observations.map((item, index) => <li key={index}>{item}</li>)}</ul>
+        <h3>Suggested follow-up</h3>
+        <ul>{report.summary.follow_up.map((item, index) => <li key={index}>{item}</li>)}</ul>
+      </> : <p role="status">AI summary unavailable. The operational counts are shown below.</p>}
+      <details key={report.summary ? 'summary' : 'counts'} open={!report.summary}><summary>Operational counts</summary>
+        {!report.facts.routes.length && !report.facts.waves.length && <p>No routes or loading waves recorded for this date.</p>}
         <ul>{report.facts.routes.map(row => <li key={row.status}>{row.status.replaceAll('_', ' ')}: {row.total}</li>)}</ul>
         <ul>{report.facts.waves.map((row, index) => <li key={index}>
           {row.zone} · {row.starts_at.slice(0, 5)} · {row.allocated}/{row.capacity} allocated

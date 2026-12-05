@@ -1,5 +1,6 @@
 """HTTP adapter for the existing DocuMind Python starter."""
 
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -31,7 +32,13 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="DispatchHub DocuMind", lifespan=lifespan)
+logger = logging.getLogger(__name__)
 MAX_BYTES = 5 * 1024 * 1024
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
 
 
 @app.post("/api/chat")
@@ -73,10 +80,14 @@ def chat(
     if use_openai:
         try:
             answer, passages = generate_answer(question, passages)
-        except RateLimitError as error:
-            raise HTTPException(429, "OpenAI returned a quota or rate limit error. Check your API balance and limits.") from error
+        except RateLimitError:
+            logger.warning("OpenAI rate/quota failure in DocuMind")
+            answer = "AI answer unavailable because the OpenAI account is rate-limited or out of quota. The matching document passages are shown below."
+            mode = "search-fallback"
         except (APIError, ValueError) as error:
-            raise HTTPException(502, "The model could not return a cited answer. Try again.") from error
+            logger.warning("OpenAI request failed in DocuMind (%s)", type(error).__name__)
+            answer = "AI answer unavailable. The matching document passages are shown below. Check the DocuMind server log for the provider error."
+            mode = "search-fallback"
     else:
         answer = "I found these passages. Expand an excerpt to read the source. Set OPENAI_API_KEY on the Python server to enable generated answers."
     return {

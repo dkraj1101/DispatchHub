@@ -20,10 +20,11 @@ def main():
     for attempt in range(45):
         try:
             health = status(args.url.rstrip("/") + "/api/operations/health")
+            documents = status(args.url.rstrip("/") + "/api/health")
             realm = status("http://127.0.0.1:8081/realms/dispatchhub/.well-known/openid-configuration")
-            if health == 200 and realm == 200:
+            if health == 200 and documents == 200 and realm == 200:
                 break
-            raise RuntimeError(f"Service readiness returned HTTP {health} and realm HTTP {realm}.")
+            raise RuntimeError(f"Operations HTTP {health}, document service HTTP {documents}, Keycloak realm HTTP {realm}.")
         except (OSError, RuntimeError):
             if attempt == 44:
                 raise

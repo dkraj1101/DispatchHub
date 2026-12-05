@@ -251,6 +251,15 @@ database role. The Worker continues to consume outbox events and send queued SMS
 | AI usage | Review 30 days of model calls, failures, latency, tokens, and policy feedback. Optional pricing variables show estimated generation costs for the configured chat model. Estimates use configured list rates and exclude billing adjustments and embedding charges. |
 
 Compose passes the existing `OPENAI_API_KEY` and `OPENAI_MODEL` to DocuMind.
+Docker Compose gives shell variables precedence over the project’s `.env`.
+If OpenAI reports `401 invalid_api_key` even though the project file contains a
+working key, clear any stale shell override before recreating the AI services.
+In PowerShell:
+
+```powershell
+Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue
+docker compose up -d documind worker
+```
 The model must support the Responses API, structured output, and image inputs.
 If OpenAI returns HTTP 401, check whether the key in the local `.env` is still
 valid for its project before testing model features again. The Operations

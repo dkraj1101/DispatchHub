@@ -6,7 +6,11 @@ services:
       OIDC_PUBLIC_URL: ${OIDC_PUBLIC_URL:-http://localhost:8081}
       OIDC_REALM: ${OIDC_REALM:-dispatchhub}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-dispatchhub-web}
-    depends_on: [operations, documind]
+    depends_on:
+      operations:
+        condition: service_started
+      documind:
+        condition: service_healthy
   operations:
     build: ./backend
     environment:
@@ -30,7 +34,7 @@ services:
       OPERATIONS_API_URL: http://operations:8000
       SERVICE_TOKEN: ${SERVICE_TOKEN:?Set SERVICE_TOKEN in .env}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       AI_INPUT_USD_PER_MILLION: ${AI_INPUT_USD_PER_MILLION:-}
       AI_OUTPUT_USD_PER_MILLION: ${AI_OUTPUT_USD_PER_MILLION:-}
       OIDC_ISSUER: ${OIDC_ISSUER:-http://localhost:8081/realms/dispatchhub}
@@ -39,6 +43,11 @@ services:
       DISPATCHER_EMAIL: ${DISPATCHER_EMAIL:?Set DISPATCHER_EMAIL in .env}
       LEGACY_DOCUMIND_DB: /legacy/documind.sqlite3
     volumes: ["documind-data:/legacy:ro"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     depends_on:
       database-migrate:
         condition: service_completed_successfully
@@ -56,7 +65,7 @@ services:
       TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
       TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
     depends_on:
       database-migrate:
         condition: service_completed_successfully
